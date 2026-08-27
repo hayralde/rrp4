@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#111827">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Cronômetro">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Cronômetro 3min</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:Arial,sans-serif;background:#111827;color:white;padding:15px}
+.app{width:min(95vw,480px);padding:28px;text-align:center;border-radius:22px;background:#1f2937;box-shadow:0 10px 35px rgba(0,0,0,.35)}
+.app.alarmando{background:#7f1d1d;animation:pulsar .8s infinite alternate;box-shadow:0 0 50px rgba(239,68,68,.8)}
+@keyframes pulsar{from{transform:scale(1)}to{transform:scale(1.02)}}
+h1{margin:0 0 10px 0;font-size:24px}
+.circle-wrap{position:relative;width:300px;height:300px;margin:15px auto;display:flex;align-items:center;justify-content:center}
+.circle-wrap svg{position:absolute;top:0;left:0;width:100%;height:100%;transform:rotate(-90deg)}
+.bg-circle{fill:none;stroke:#374151;stroke-width:15}
+.progress-circle{fill:none;stroke:#22c55e;stroke-width:15;stroke-linecap:round;stroke-dasharray:691;stroke-dashoffset:0;transition:stroke-dashoffset 1s linear}
+.progress-circle.alarmando{stroke:#ef4444;animation:piscaStroke .4s infinite alternate}
+@keyframes piscaStroke{from{stroke:#ef4444}to{stroke:#fecaca}}
+.tick-dot{position:absolute;width:22px;height:22px;background:#22c55e;border-radius:50%;top:50%;left:50%;box-shadow:0 0 12px #22c55e;transform-origin:-130px 0;transform:translate(-50%,-50%) rotate(0deg) translateX(130px);transition:transform 1s linear}
+.timer{position:relative;z-index:2;font-size:62px;font-weight:bold;letter-spacing:2px;font-variant-numeric:tabular-nums;line-height:1;width:200px;text-align:center;white-space:nowrap}
+.timer.alarmando{color:#fecaca;animation:tremer .15s infinite}
+@keyframes tremer{0%{transform:translateX(0)}25%{transform:translateX(-3px)}50%{transform:translateX(3px)}75%{transform:translateX(-3px)}}
+button{width:100%;padding:15px;margin-top:9px;border:0;border-radius:12px;font-size:18px;font-weight:bold;cursor:pointer}
+.mais{background:#2563eb;color:white}
+.menos{background:#6b7280;color:white}
+.iniciar{background:#22c55e;color:white}
+.resetar{background:#374151;color:white}
+.desligar{background:#ef4444;color:white;font-size:22px;padding:22px;display:none;animation:brilhar .6s infinite alternate}
+.desligar.visivel{display:block}
+@keyframes brilhar{from{box-shadow:0 0 20px rgba(239,68,68,.7)}to{box-shadow:0 0 35px rgba(239,68,68,1)}}
+.status{margin-top:14px;font-size:14px;color:#d1d5db;min-height:20px;line-height:1.4}
+.linha{display:flex;gap:10px}
+.linha button{width:50%}
+@media(max-width:400px){.circle-wrap{width:260px;height:260px}.tick-dot{transform-origin:-110px 0;transform:translate(-50%,-50%) rotate(0deg) translateX(110px)}.timer{font-size:52px;width:180px}}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+<h1 id="titulo">⏱️ Cronômetro</h1>
+<div class="circle-wrap">
+  <svg viewBox="0 0 260 260"><circle class="bg-circle" cx="130" cy="130" r="110"/><circle class="progress-circle" id="progress" cx="130" cy="130" r="110"/></svg>
+  <div class="tick-dot" id="tickDot"></div>
+  <div class="timer" id="display">03:00</div>
+</div>
+<div class="linha"><button class="menos" id="menos">−1 min</button><button class="mais" id="mais">+1 min</button></div>
+<button class="iniciar" id="iniciar">▶ Iniciar (3 min)</button>
+<button class="resetar" id="resetar">↻ Resetar</button>
+<button class="desligar" id="desligar">🔕 DESLIGAR ALARME</button>
+<div class="status" id="status">Pronto. Cronômetro com alarme infinito, vibração e círculo animado.</div>
+</div>
+<script>
+let intervalo=null, restante=180, totalTempo=180, rodando=false;
+let vibracaoInterval=null, notificacaoInterval=null, audioContext=null, beepInterval=null, notificacaoAtiva=null;
+const display=document.getElementById("display"), statusEl=document.getElementById("status"), app=document.getElementById("app");
+const titulo=document.getElementById("titulo"), btnDesligar=document.getElementById("desligar"), btnIniciar=document.getElementById("iniciar");
+const progressCircle=document.getElementById("progress"), tickDot=document.getElementById("tickDot");
+const CIRC=2*Math.PI*110;
+progressCircle.style.strokeDasharray=CIRC;
+
+function fmt(s){ const m=Math.floor(s/60), sec=s%60; return String(m).padStart(2,"0")+":"+String(sec).padStart(2,"0"); }
+function updCircle(){
+  const prog = totalTempo ? restante/totalTempo : 0;
+  progressCircle.style.strokeDashoffset = CIRC*(1-prog);
+  const ang=(1-prog)*360;
+  const dist= window.innerWidth<=400?110:130;
+  tickDot.style.transform=`translate(-50%,-50%) rotate(${ang}deg) translateX(${dist}px)`;
+}
+function upd(){ display.textContent=fmt(restante); updCircle(); }
+async function perm(){ if(!("Notification" in window)) return false; if(Notification.permission==="default") return (await Notification.requestPermission())==="granted"; return Notification.permission==="granted"; }
+function som(){ try{ if(!audioContext) audioContext=new (window.AudioContext||window.webkitAudioContext)(); if(audioContext.state==="suspended") audioContext.resume(); const o=audioContext.createOscillator(), g=audioContext.createGain(); o.type="square"; o.frequency.value=880; g.gain.value=0.4; o.connect(g); g.connect(audioContext.destination); o.start(); g.gain.exponentialRampToValueAtTime(0.01,audioContext.currentTime+0.4); setTimeout(()=>{try{o.stop()}catch(e){}},450);}catch(e){} }
+function vibInf(){ if(vibracaoInterval) clearInterval(vibracaoInterval); const v=()=>{ if("vibrate" in navigator) navigator.vibrate([1000,300,1000,300,1000]); }; v(); vibracaoInterval=setInterval(v,2600); }
+function notInf(){ if(notificacaoInterval) clearInterval(notificacaoInterval); const env=()=>{ if(Notification.permission==="granted"){ try{if(notificacaoAtiva) notificacaoAtiva.close();}catch(e){} notificacaoAtiva=new Notification("⏰ TEMPO ESGOTADO!!!",{body:"Toque para DESLIGAR! Vibrando sem parar!",tag:"alarme-infinito",renotify:true,requireInteraction:true}); notificacaoAtiva.onclick=()=>{window.focus(); parar();}; } }; env(); notificacaoInterval=setInterval(env,3000); }
+function somInf(){ if(beepInterval) clearInterval(beepInterval); som(); beepInterval=setInterval(som,800); }
+function alarmar(){ rodando=false; app.classList.add("alarmando"); display.classList.add("alarmando"); progressCircle.classList.add("alarmando"); tickDot.classList.add("alarmando"); titulo.textContent="🚨 ACABOU!"; btnDesligar.classList.add("visivel"); btnIniciar.style.display="none"; statusEl.innerHTML="<b style='color:#fecaca'>🔊 VIBRANDO SEM PARAR!</b>"; vibInf(); notInf(); somInf(); }
+function parar(){ if(vibracaoInterval) clearInterval(vibracaoInterval); if(notificacaoInterval) clearInterval(notificacaoInterval); if(beepInterval) clearInterval(beepInterval); vibracaoInterval=notificacaoInterval=beepInterval=null; if("vibrate" in navigator) navigator.vibrate(0); try{if(notificacaoAtiva) notificacaoAtiva.close();}catch(e){} app.classList.remove("alarmando"); display.classList.remove("alarmando"); progressCircle.classList.remove("alarmando"); tickDot.classList.remove("alarmando"); titulo.textContent="⏱️ Cronômetro"; btnDesligar.classList.remove("visivel"); btnIniciar.style.display="block"; restante=180; totalTempo=180; upd(); statusEl.textContent="Resetado para 3 minutos."; }
+function fim(){ clearInterval(intervalo); intervalo=null; alarmar(); }
+async function iniciar(){ if(rodando||restante<=0) return; await perm(); if(!audioContext) try{audioContext=new (window.AudioContext||window.webkitAudioContext)();}catch(e){} rodando=true; statusEl.textContent="Rodando..."; intervalo=setInterval(()=>{ restante--; upd(); if(restante<=0) fim(); },1000); }
+function resetar(){ clearInterval(intervalo); intervalo=null; rodando=false; parar(); }
+
+document.getElementById("mais").onclick=()=>{ if(app.classList.contains("alarmando")) return; restante+=60; totalTempo=restante; upd(); };
+document.getElementById("menos").onclick=()=>{ if(app.classList.contains("alarmando")) return; restante=Math.max(0,restante-60); totalTempo=Math.max(180,restante); upd(); };
+btnIniciar.onclick=iniciar;
+document.getElementById("resetar").onclick=resetar;
+btnDesligar.onclick=parar;
+upd();
+window.addEventListener('resize', updCircle);
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  });
+}
+</script>
+</body>
+</html>
