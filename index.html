@@ -594,14 +594,17 @@ tr.checklist-preview{opacity:.7;}
 
 <div class="toast-wrap" id="toast-wrap"></div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
 
 /* =========================================================
    CONFIGURAÇÃO
 ========================================================= */
-// TODO: depois de publicar o backend no Render, troque pela URL real do serviço,
-// por exemplo: "https://eletrica-portal-api.onrender.com"
-const API_BASE = "https://eletrica-api.onrender.com";
+const SUPABASE_URL = "https://rsqbbcsaqmxfriwwbamv.supabase.co";
+// Chave anônima: é pública por definição; o acesso é limitado pelas regras (RLS) do banco.
+const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJzcWJiY3NhcW14ZnJpd3diYW12Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODYwNTI2NjksImV4cCI6MjEwMTYyODY2OX0.3SIHC3I2kuxLhZ4nQ-z2vx7ExiXRa313DffSqVIk8W4";
+const API_BASE = SUPABASE_URL + "/functions/v1/eletrica-api";
+const API_HEADERS = {apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + SUPABASE_ANON_KEY};
 
 const APP_VERSION = "v2.1.0";
 
@@ -698,14 +701,14 @@ function openPicker(el){
    API
 ========================================================= */
 async function apiGet(path){
-  const res = await fetch(API_BASE + path);
+  const res = await fetch(API_BASE + path, {headers: API_HEADERS});
   if(!res.ok) throw new Error('Falha ao buscar ' + path);
   return res.json();
 }
 async function apiPost(path, body){
   const res = await fetch(API_BASE + path, {
     method: 'POST',
-    headers: {'Content-Type':'application/json'},
+    headers: {...API_HEADERS, 'Content-Type':'application/json'},
     body: JSON.stringify(body || {})
   });
   const data = await res.json().catch(()=>({}));
@@ -854,21 +857,27 @@ function toggleSidebar(force){
 }
 
 /* =========================================================
-   TEMPO REAL (Server-Sent Events)
-   O backend avisa na hora quando alguém cria/atribui/conclui/aprova
-   uma tarefa. O polling abaixo continua ligado, só que mais espaçado,
-   como rede de segurança (ex.: se a conexão SSE cair e ainda não
-   tiver reconectado).
+   TEMPO REAL (Supabase Realtime)
+   O banco avisa na hora quando uma tarefa ou pontuação muda. O polling
+   abaixo é só a rede de segurança para quando a conexão cair.
 ========================================================= */
-let eventSource = null;
+let realtimeClient = null;
+let realtimeChannel = null;
+let realtimeDebounce = null;
 function connectRealtime(){
   disconnectRealtime();
-  if(!window.EventSource) return;
-  eventSource = new EventSource(API_BASE + '/api/events');
-  eventSource.onmessage = () => autoRefresh();
+  if(!window.supabase) return;
+  realtimeClient = realtimeClient || window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {auth:{persistSession:false}});
+  // Uma única ação altera várias linhas; o debounce junta tudo numa só atualização.
+  const onChange = () => { clearTimeout(realtimeDebounce); realtimeDebounce = setTimeout(autoRefresh, 250); };
+  realtimeChannel = realtimeClient.channel('eletrica')
+    .on('postgres_changes', {event:'*', schema:'public', table:'eletrica_tarefas'}, onChange)
+    .on('postgres_changes', {event:'*', schema:'public', table:'eletrica_colaboradores'}, onChange)
+    .subscribe();
 }
 function disconnectRealtime(){
-  if(eventSource){ eventSource.close(); eventSource = null; }
+  clearTimeout(realtimeDebounce);
+  if(realtimeChannel){ realtimeClient.removeChannel(realtimeChannel); realtimeChannel = null; }
 }
 
 /* =========================================================
@@ -949,7 +958,7 @@ function viewAdminOverview(){
           </div>`).join('')}
       </div>
     </div>
-    <div class="notice">${users.length} colaboradores · ${tasks.length} OS no banco de tarefas. Dados ao vivo, vindos do banco no Render.</div>
+    <div class="notice">${users.length} colaboradores · ${tasks.length} OS no banco de tarefas. Dados ao vivo, vindos do banco no Supabase.</div>
   `;
 }
 
