@@ -173,10 +173,114 @@ async function approveTask(id: number, body: Body) {
   });
 }
 
+const primeiroNome = (s: unknown) =>
+  String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toUpperCase().split(/\s+/)[0];
+
+class DryRun extends Error {}
+
+// Sincroniza a programação de hoje em diante. Cada (OS, pessoa, dia) é uma tarefa, porque a mesma OS
+// pode ocupar vários dias ou várias pessoas. Com confirmar=false, calcula tudo e desfaz (prévia).
+async function importTasks(body: Body) {
+  await requireAdmin(body.adminPassword);
+  if (!Array.isArray(body.linhas) || body.linhas.length === 0) {
+    throw new HttpError(400, "Nenhuma OS encontrada no arquivo.");
+  }
+  if (body.linhas.length > 3000) throw new HttpError(400, "Arquivo grande demais.");
+  const hoje = todayISO();
+  const itens: Body[] = [];
+  const naoCadastrados: Body[] = [];
+  let passadas = 0, removidas = 0;
+
+  try {
+    await sql.begin(async (tx: Sql) => {
+      const colabs = await tx`select matricula, nome from public.eletrica_colaboradores order by matricula for update`;
+      const porNome = new Map<string, string[]>();
+      for (const c of colabs) {
+        const k = primeiroNome(c.nome);
+        porNome.set(k, [...(porNome.get(k) ?? []), c.matricula]);
+      }
+      const vistos = new Set<string>();
+      const linhas: Body[] = [];
+      for (const l of body.linhas) {
+        const os = Number(l?.os);
+        const data = String(l?.data ?? "");
+        // A tela monta HTML com a descrição, então os sinais < e > são trocados.
+        const descricao = String(l?.descricao ?? "").replace(/</g, "‹").replace(/>/g, "›").trim().slice(0, 2000);
+        if (!Number.isInteger(os) || os <= 0 || os > 2147483647 || !DATE_RE.test(data) ||
+          Number.isNaN(Date.parse(data)) || addDaysISO(data, 0) !== data || !descricao) {
+          throw new HttpError(400, `Linha inválida no arquivo (OS ${String(l?.os).slice(0, 20)}, dia ${data.slice(0, 10)}).`);
+        }
+        if (data < hoje) { passadas++; continue; }
+        const nome = primeiroNome(l.nome).replace(/[^A-Z]/g, "");
+        const mats = porNome.get(nome) ?? [];
+        if (mats.length !== 1) { naoCadastrados.push({ nome, os, data }); continue; }
+        const chave = `${os}|${mats[0]}|${data}`;
+        if (vistos.has(chave)) continue;
+        vistos.add(chave);
+        linhas.push({ os, data, descricao, matricula: mats[0], chave });
+      }
+
+      const atuais: Body[] = await tx`
+        select id, os, matricula, status, descricao, to_char(data_programada,'YYYY-MM-DD') as data
+        from public.eletrica_tarefas where importada order by data_programada for update`;
+      const porChave = new Map(atuais.map((t) => [`${t.os}|${t.matricula}|${t.data}`, t]));
+      const usados = new Set(linhas.map((l) => porChave.get(l.chave)?.id).filter(Boolean));
+      const folgas = new Set((await tx`
+        select matricula || '|' || to_char(data,'YYYY-MM-DD') as k from public.eletrica_folgas
+        where data >= ${hoje}::date`).map((f: Body) => f.k));
+
+      for (const l of linhas) {
+        const prazo = addDaysISO(l.data, 2);
+        const item: Body = { os: l.os, data: l.data, descricao: l.descricao, matricula: l.matricula,
+          folga: folgas.has(`${l.matricula}|${l.data}`) };
+        itens.push(item);
+        const igual = porChave.get(l.chave);
+        if (igual) {
+          item.acao = "igual";
+          if (igual.descricao !== l.descricao) {
+            await tx`update public.eletrica_tarefas set descricao = ${l.descricao} where id = ${igual.id}`;
+            item.acao = "atualizada";
+          }
+          continue;
+        }
+        // Mesma OS e pessoa em outro dia, ainda não feita: foi reprogramada.
+        const movida = atuais.find((t) => !usados.has(t.id) && t.os === l.os && t.matricula === l.matricula &&
+          (t.status === "atribuida" || t.status === "atrasada"));
+        if (movida) {
+          usados.add(movida.id);
+          await tx`
+            update public.eletrica_tarefas
+            set descricao = ${l.descricao}, status = 'atribuida', penalizada = false,
+                data_programada = ${l.data}::date, prazo_final = ${prazo}::date
+            where id = ${movida.id}`;
+          item.acao = "reprogramada";
+          item.de = movida.data;
+          continue;
+        }
+        await tx`
+          insert into public.eletrica_tarefas (os, descricao, status, matricula, data_programada, prazo_final, importada)
+          values (${l.os}, ${l.descricao}, 'atribuida', ${l.matricula}, ${l.data}::date, ${prazo}::date, true)`;
+        item.acao = "nova";
+      }
+
+      // O que saiu da programação sai do app, só dentro do período do arquivo e se ninguém concluiu.
+      const ultima = linhas.reduce((m, l) => (l.data > m ? l.data : m), "");
+      const sobras = atuais.filter((t) => !usados.has(t.id) && t.status === "atribuida" && t.data >= hoje && t.data <= ultima);
+      removidas = sobras.length;
+      if (removidas) await tx`delete from public.eletrica_tarefas where id in ${tx(sobras.map((t) => t.id))}`;
+
+      if (body.confirmar !== true) throw new DryRun();
+    });
+  } catch (err) {
+    if (!(err instanceof DryRun)) throw err;
+  }
+  return { ok: true, confirmado: body.confirmar === true, itens, naoCadastrados, passadas, removidas };
+}
+
 async function resetTasks(body: Body) {
   await requireAdmin(body.adminPassword);
   await sql.begin(async (tx: Sql) => {
-    await tx`delete from public.eletrica_tarefas where is_checklist`;
+    await tx`delete from public.eletrica_tarefas where is_checklist or importada`;
     await tx`
       update public.eletrica_tarefas
       set status = 'pendente', matricula = null, data_programada = null,
@@ -199,6 +303,7 @@ async function route(req: Request) {
       return { ok: true };
     }
     if (path === "/api/tasks") return await createTask(body);
+    if (path === "/api/tasks/import") return await importTasks(body);
     if (path === "/api/tasks/reset") return await resetTasks(body);
     const m = path.match(/^\/api\/tasks\/(\d{1,9})\/(assign|complete|approve)$/);
     if (m) {

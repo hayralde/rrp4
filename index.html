@@ -260,6 +260,10 @@ input[type="date"]:hover{border-color:var(--amber);}
 .img-modal-body{overflow:auto; padding:14px; text-align:center; background:var(--panel-alt);}
 .img-modal-body img{max-width:100%; height:auto; border:1px solid var(--border); border-radius:4px; display:block; margin:0 auto;}
 .img-modal-foot{padding:14px 16px; border-top:1px solid var(--border);}
+.imp-modal{max-width:860px;}
+.imp-modal .img-modal-body{text-align:left; background:var(--panel);}
+.imp-modal .notice{margin-bottom:12px;}
+.imp-modal .img-modal-foot{display:flex; justify-content:flex-end; gap:10px;}
 .img-modal-download{display:block; width:100%; padding:12px; border:none; border-radius:6px; background:var(--amber); color:#fff; font-weight:700; font-size:14px; letter-spacing:.03em; text-transform:uppercase; text-align:center; text-decoration:none;}
 .img-modal-download:hover{filter:brightness(1.08);}
 
@@ -1087,7 +1091,7 @@ async function assignTask(taskId){
 }
 
 async function resetarDistribuicao(){
-  const ok = confirm('Isso vai voltar TODAS as tarefas para "pendente" (sem responsável, sem datas) e zerar os pontos/estatísticas de todos os colaboradores. Essa ação não pode ser desfeita. Confirma?');
+  const ok = confirm('Isso vai voltar TODAS as tarefas para "pendente" (sem responsável, sem datas), apagar as que vieram da programação importada e zerar os pontos/estatísticas de todos os colaboradores. Essa ação não pode ser desfeita. Confirma?');
   if(!ok) return;
   try{
     await apiPost('/api/tasks/reset', { adminPassword: session.password });
@@ -1208,6 +1212,8 @@ function viewProgramacaoDia(){
         <input type="date" class="mini-input" id="prog-date" value="${dataSel}" onchange="setProgramacaoData(this.value)" onclick="openPicker(this)">
         <button class="btn-sm" onclick="shiftProgramacaoDia(1)">›</button>
         <button class="btn-sm" onclick="gerarImagemProgramacao()">🖼 Gerar imagem</button>
+        ${session.type==='admin' ? `<button class="btn-sm" onclick="document.getElementById('imp-file').click()">⬆ Importar programação</button>
+        <input type="file" id="imp-file" accept=".html,.htm" style="display:none" onchange="importarProgramacao(this)">` : ''}
       </div>
     </div>
     <div class="panel-box">
@@ -1484,6 +1490,80 @@ function abrirModalImagem(dataUrl, filename){
     </div>`;
   wrap.addEventListener('click', (e)=>{ if(e.target===wrap) wrap.remove(); });
   document.body.appendChild(wrap);
+}
+
+/* ---------- ADMIN: IMPORTAR PROGRAMAÇÃO ---------- */
+let importLinhas = null;
+function escHtml(s){ return String(s).replace(/[&<>"']/g, c=>'&#'+c.charCodeAt(0)+';'); }
+
+// Lê a tabela da página "OS + descrição" exportada da Programação Diária Elétrica.
+function lerProgramacaoHtml(texto){
+  const doc = new DOMParser().parseFromString(texto, 'text/html');
+  return [...doc.querySelectorAll('table.los tbody tr')].flatMap(tr=>{
+    const txt = sel => { const el = tr.querySelector(sel); return el ? el.textContent.trim() : ''; };
+    const dia = txt('td.dia').match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if(!dia) return [];
+    const nome = tr.querySelector('td.nome');
+    if(nome) nome.querySelectorAll('span').forEach(s=>s.remove());
+    return [{data:`${dia[3]}-${dia[2]}-${dia[1]}`, nome:txt('td.nome'), os:txt('td.osn'), descricao:txt('td.desc')}];
+  });
+}
+async function importarProgramacao(input){
+  const file = input.files[0];
+  input.value = '';
+  if(!file) return;
+  try{
+    importLinhas = lerProgramacaoHtml(await file.text());
+    if(!importLinhas.length) throw new Error('Não achei OS nesse arquivo. Use o arquivo "OS + descrição" da programação.');
+    abrirPreviaImportacao(await apiPost('/api/tasks/import', {linhas:importLinhas, adminPassword:session.password}));
+  } catch(e){
+    toast(e.message || 'Não foi possível ler o arquivo.', false);
+  }
+}
+function abrirPreviaImportacao(r){
+  const conta = acao => r.itens.filter(i=>i.acao===acao).length;
+  const mudancas = r.itens.filter(i=>i.acao!=='igual').length + r.removidas;
+  const resumo = [[conta('nova'),'nova(s)'],[conta('reprogramada'),'reprogramada(s)'],[conta('atualizada'),'com descrição atualizada'],
+    [conta('igual'),'sem mudança'],[r.removidas,'removida(s), fora da programação'],[r.passadas,'de dias passados, ignorada(s)']]
+    .filter(x=>x[0]).map(x=>`<b>${x[0]}</b> ${x[1]}`).join(' · ');
+  const wrap = document.createElement('div');
+  wrap.className = 'img-modal-backdrop';
+  wrap.innerHTML = `
+    <div class="img-modal imp-modal">
+      <div class="img-modal-head"><b>Prévia da programação</b>
+        <button class="img-modal-close" onclick="this.closest('.img-modal-backdrop').remove()" title="Fechar">✕</button></div>
+      <div class="img-modal-body">
+        <div class="notice">${resumo}</div>
+        ${r.naoCadastrados.length ? `<div class="notice" style="color:var(--red)">Não serão importadas, porque a pessoa não está cadastrada: ${
+          r.naoCadastrados.map(n=>`${escHtml(n.nome)} (OS ${n.os}, ${fmtDate(n.data)})`).join(', ')}</div>` : ''}
+        ${r.itens.length ? `<table class="stack-table">
+          <thead><tr><th style="width:100px">Dia</th><th style="width:120px">Colaborador</th><th style="width:70px">OS</th><th>Descrição</th><th style="width:130px">Situação</th></tr></thead>
+          <tbody>${r.itens.map(i=>`<tr>
+            <td class="mono" data-label="Dia">${fmtDate(i.data)}</td>
+            <td data-label="Colaborador">${firstName((userByMat(i.matricula)||{nome:i.matricula}).nome)}</td>
+            <td class="os-tag" data-label="OS">#${i.os}</td>
+            <td class="desc-cell" data-label="Descrição">${escHtml(i.descricao)}</td>
+            <td data-label="Situação">${i.acao==='igual' ? 'sem mudança' : i.acao}${i.de ? ` (era ${fmtDate(i.de)})` : ''}${i.folga ? ' <b style="color:var(--red)">folga nesse dia</b>' : ''}</td>
+          </tr>`).join('')}</tbody></table>` : ''}
+      </div>
+      <div class="img-modal-foot">
+        <button class="btn-sm" onclick="this.closest('.img-modal-backdrop').remove()">Cancelar</button>
+        <button class="btn-sm green" id="imp-ok" ${mudancas ? '' : 'disabled'} onclick="confirmarImportacao(this)">${mudancas ? 'Confirmar importação' : 'Nada para importar'}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+}
+async function confirmarImportacao(btn){
+  btn.disabled = true;
+  try{
+    const r = await apiPost('/api/tasks/import', {linhas:importLinhas, confirmar:true, adminPassword:session.password});
+    btn.closest('.img-modal-backdrop').remove();
+    toast(`Programação importada: ${r.itens.length} OS.`, true);
+    await refreshAndRender();
+  } catch(e){
+    btn.disabled = false;
+    toast(e.message || 'Não foi possível importar.', false);
+  }
 }
 
 /* ---------- ADMIN: NOVA ATIVIDADE ---------- */
