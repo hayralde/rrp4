@@ -40,7 +40,7 @@ async function requireAdmin(password: unknown, message = "Senha de administrador
   if (!row || password !== row.valor) throw new HttpError(401, message);
 }
 
-// Próxima data livre: no máximo 2 tarefas por período de 2 dias e nunca em dia de folga.
+// Próxima data livre: no máximo 2 tarefas por período de 2 dias. Folga não bloqueia.
 async function findAvailableSlot(tx: Sql, matricula: string, desired: string) {
   const hoje = todayISO();
   let day1 = periodStartISO(desired);
@@ -51,10 +51,7 @@ async function findAvailableSlot(tx: Sql, matricula: string, desired: string) {
       where matricula = ${matricula} and data_programada in (${day1}::date, ${day2}::date) and status <> 'pendente'`;
     if (n < 2) {
       for (const cand of desired === day2 ? [day2, day1] : [day1, day2]) {
-        if (cand < hoje) continue;
-        const folga = await tx`
-          select 1 from public.eletrica_folgas where matricula = ${matricula} and data = ${cand}::date`;
-        if (folga.length === 0) return cand;
+        if (cand >= hoje) return cand;
       }
     }
     day1 = addDaysISO(day1, 2);

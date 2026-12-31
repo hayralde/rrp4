@@ -1059,7 +1059,7 @@ function refreshColabOptions(taskId){
   const prevValue = sel.value;
   sel.innerHTML = users.map(u=>{
     const folga = isFolga(u.matricula, date);
-    return `<option value="${u.matricula}" ${folga?'disabled':''}>${firstName(u.nome)}${folga?' — FOLGA':''}</option>`;
+    return `<option value="${u.matricula}" >${firstName(u.nome)}${folga?' — FOLGA':''}</option>`;
   }).join('');
   if(prevValue) sel.value = prevValue;
 }
@@ -1250,13 +1250,14 @@ function buildImagemTurnos(dataSel){
     const rows = [];
     colabs.forEach(u=>{
       const nome = u.nome.trim().split(/\s+/)[0];
-      if(isFolga(u.matricula, dataSel)){
-        rows.push({nomes:[nome], os:'', descricao:'FOLGA'});
-        return;
-      }
-      tarefasDoDia.filter(t=>t.matricula===u.matricula && !t.isChecklist).forEach(t=>{
+      const doColab = tarefasDoDia.filter(t=>t.matricula===u.matricula && !t.isChecklist);
+      doColab.forEach(t=>{
         rows.push({nomes:[nome], os:t.os?String(t.os):'', descricao:t.descricao});
       });
+      if(isFolga(u.matricula, dataSel)){
+        if(!doColab.length) rows.push({nomes:[nome], os:'', descricao:'FOLGA'});
+        return;
+      }
       // Check-list é pré-programado pra todo mundo sem folga, independente de já existir no banco.
       rows.push({nomes:[nome], os:'', descricao:'Check - list'});
     });
@@ -1666,7 +1667,7 @@ function viewAdminEscala(){
       return `<button class="month-tab ${m===refMonth?'active':''}" onclick="setEscalaMes('${m}')">${NOMES_MES[mm]} · ${a}</button>`;
     }).join('')}</div>` : ''}
     <div class="panel-box">
-      <div class="pb-head"><div><h3>Calendário da equipe — ${NOMES_MES[mes]}/${ano}</h3><p>Dias marcados em âmbar = folga. Colaborador não recebe tarefa nesses dias.</p></div></div>
+      <div class="pb-head"><div><h3>Calendário da equipe — ${NOMES_MES[mes]}/${ano}</h3><p>Dias marcados em âmbar = folga. É só um aviso: dá para programar tarefa nesses dias, mas o Check-list não é gerado.</p></div></div>
       <span class="cal-scroll-hint">← arraste para o lado para ver todos os dias →</span>
       <div class="pb-body cal-wrap">
         <table class="cal-table">
